@@ -1,5 +1,9 @@
 # superspreading (development version)
 
+## Bug fixes
+
+* `dpoislnorm()` and `dpoisweibull()` (and so `ppoislnorm()` and `ppoisweibull()`) now return the correct density for large numbers of secondary cases. The numerical integration could miss the peak of the integrand or overflow, which gave a wrong density or zero without a warning, for example above 40 secondary cases with `meanlog = -1` and `sdlog = 1.5`. This also affected small numbers of secondary cases if the distribution of the individual reproduction number is narrow or its mean is large. Models fitted to data containing large superspreading events may change.
+
 # superspreading 0.4.0
 
 The fourth minor release of the _superspreading_ package contains new functionality, a new vignette and various minor improvements to documentation.
