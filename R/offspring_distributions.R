@@ -19,15 +19,13 @@
 dpoislnorm <- Vectorize(function(x, meanlog, sdlog) {
   # cannot input check with asserts due to {fitdistrplus}
 
-  integrand <- function(lambda) {
-    lambda^(x - 1) / (factorial(x) * sdlog * sqrt(2 * pi)) *
-      exp(-lambda - ((log(lambda) - meanlog)^2) / (2 * sdlog^2))
-  }
-
-  out <- tryCatch(
-    stats::integrate(f = integrand, lower = 0, upper = Inf)$value,
-    error = function(cnd) 0,
-    warning = function(cnd) 0
+  # log-normal density of lambda, for u = log(lambda)
+  out <- .dpois_mixture(
+    x = x,
+    log_mixing = function(u) {
+      stats::dnorm(u, mean = meanlog, sd = sdlog, log = TRUE)
+    },
+    grad_log_mixing = function(u) (meanlog - u) / sdlog^2
   )
 
   out
@@ -83,18 +81,16 @@ ppoislnorm <- Vectorize(function(q, meanlog, sdlog) {
 dpoisweibull <- Vectorize(function(x, shape, scale) {
   # cannot input check with asserts due to {fitdistrplus}
 
-  integrand <- function(lambda) {
-    exp(-lambda - (lambda / scale)^shape) * lambda^(x + shape - 1)
-  }
-
-  out <- tryCatch(
-    stats::integrate(
-      f = integrand,
-      lower = 0,
-      upper = Inf
-    )$value * (shape / (factorial(x) * scale^shape)),
-    error = function(cnd) 0,
-    warning = function(cnd) 0
+  # Weibull density of lambda, for u = log(lambda)
+  out <- .dpois_mixture(
+    x = x,
+    log_mixing = function(u) {
+      z <- shape * (u - log(scale))
+      log(shape) + z - exp(z)
+    },
+    grad_log_mixing = function(u) {
+      shape * (1 - exp(shape * (u - log(scale))))
+    }
   )
 
   out
@@ -128,3 +124,53 @@ ppoisweibull <- Vectorize(function(q, shape, scale) {
   }
   sum(dpoisweibull(x = seq(0, q, by = 1), shape = shape, scale = scale))
 })
+
+#' Density of a Poisson compound distribution
+#'
+#' @description
+#' Integrates the Poisson density over the distribution of its mean
+#' (\eqn{\lambda}). The integral is over \eqn{u = \log(\lambda)}, where the
+#' integrand has a single peak for the log-normal and Weibull distributions.
+#' The peak is located first, and the integrand is centred and scaled by it.
+#' Integrating over \eqn{\lambda} from zero to infinity instead lets
+#' [stats::integrate()] miss the peak, or overflow, for large `x`.
+#'
+#' @inheritParams dpoislnorm
+#' @param log_mixing A `function` for the log density of \eqn{u}.
+#' @param grad_log_mixing A `function` for the derivative of `log_mixing`.
+#'
+#' @return A `numeric` density, or zero if it cannot be calculated.
+#' @keywords internal
+#' @noRd
+.dpois_mixture <- function(x, log_mixing, grad_log_mixing) {
+  log_integrand <- function(u) {
+    x * u - exp(u) - lgamma(x + 1) + log_mixing(u)
+  }
+  # finite, as uniroot() warns about an infinite value for a large shape
+  gradient <- function(u) max(x - exp(u) + grad_log_mixing(u), -1e300)
+
+  tryCatch(
+    {
+      # the gradient is decreasing so has a single root at the peak
+      peak <- stats::uniroot(
+        gradient,
+        interval = log(x + 0.5) + c(-1, 1),
+        extendInt = "downX",
+        tol = 1e-8
+      )$root
+      # width of the peak from the curvature
+      eps <- 1e-4
+      width <- sqrt(2 * eps / (gradient(peak - eps) - gradient(peak + eps)))
+      log_max <- log_integrand(peak)
+      scaled_integrand <- function(z) {
+        exp(log_integrand(peak + width * z) - log_max)
+      }
+      # split at the peak as the two tails can differ in length
+      area <- stats::integrate(scaled_integrand, -Inf, 0)$value +
+        stats::integrate(scaled_integrand, 0, Inf)$value
+      exp(log_max) * width * area
+    },
+    error = function(cnd) 0,
+    warning = function(cnd) 0
+  )
+}
